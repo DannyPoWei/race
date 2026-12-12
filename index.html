@@ -36,6 +36,15 @@
   .del{padding:8px 14px;font-size:15px;background:#fff;color:var(--danger);border:1px solid #fecaca;min-width:60px}
   .tag{font-size:12px;font-weight:700;margin-left:8px;padding:2px 8px;border-radius:99px;background:#fff;white-space:nowrap}
   .t0{background:#fef3c7}.t1{background:#dbeafe}.t2{background:#dcfce7}.t3{background:#fce7f3}.t4{background:#ede9fe}.t5{background:#ffedd5}
+  .col{display:grid;gap:16px;min-width:0}
+  .pending{background:var(--card);border-radius:14px;padding:16px;border:1px solid var(--line)}
+  .pending summary{font-size:18px;font-weight:700;cursor:pointer}
+  #load{width:100%;padding:12px;margin-top:12px;font-weight:700;background:#fff;color:var(--main);border:2px solid var(--main)}
+  #note{font-size:14px;color:var(--sub);margin-top:8px}
+  #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px;margin-top:12px}
+  .chip{padding:10px 0;font-size:18px;font-weight:700;background:#fff;color:var(--main);border:2px solid var(--main);font-variant-numeric:tabular-nums}
+  .chip.done{background:var(--line);color:#94a3b8;border-color:var(--line);font-weight:400}
+  [hidden]{display:none!important}
   .empty{text-align:center;color:var(--sub);padding:32px 0}
   dialog{margin:auto;border:0;border-radius:14px;padding:20px;width:min(340px,90vw)}
   dialog::backdrop{background:rgba(15,23,42,.45)}
@@ -55,17 +64,25 @@
   <main>
     <form id="form" autocomplete="off">
       <h2 id="formTitle">初賽輸入</h2>
-      <label for="no">編號</label>
-      <input id="no" maxlength="12" autocapitalize="characters" autocorrect="off" enterkeyhint="next">
+      <label for="no">編號（01–80）</label>
+      <input id="no" inputmode="numeric" pattern="[0-9]*" maxlength="2" enterkeyhint="next">
       <label for="score">分數（0–300）</label>
       <input id="score" inputmode="numeric" pattern="[0-9]*" maxlength="3" enterkeyhint="send">
       <button class="primary" id="submit">輸入</button>
       <div id="msg" role="status"></div>
     </form>
-    <section class="board">
-      <h2 id="boardTitle">初賽榜單</h2>
-      <div id="list"><div class="empty">載入中…</div></div>
-    </section>
+    <div class="col">
+      <details class="pending" open>
+        <summary id="pendTitle">尚未輸入</summary>
+        <button type="button" id="load" hidden>讀取初賽前 30 名</button>
+        <div id="note"></div>
+        <div id="grid"></div>
+      </details>
+      <section class="board">
+        <h2 id="boardTitle">初賽榜單</h2>
+        <div id="list"><div class="empty">載入中…</div></div>
+      </section>
+    </div>
   </main>
 </div>
 <dialog id="dlg"><form method="dialog" style="all:unset;display:block">
@@ -75,7 +92,7 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-import { getFirestore, collection, doc, onSnapshot, runTransaction, deleteDoc }
+import { getFirestore, collection, doc, onSnapshot, runTransaction, deleteDoc, setDoc }
   from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -92,6 +109,50 @@ const NAMES = { prelim: "初賽", final: "決賽" };
 const $ = id => document.getElementById(id);
 const data = { prelim: null, final: null };
 let round = "prelim";
+let roster = null; // 決賽名單（存在 final/_roster，所有裝置共用）
+
+const MAX_NO = 80, TOP = 30;
+const pad = n => String(n).padStart(2, "0");
+const ALL = Array.from({ length: MAX_NO }, (_, i) => pad(i + 1));
+const validNo = id => ALL.includes(id);
+const readNo = () => {
+  const v = $("no").value.normalize("NFKC").trim();
+  return /^\d{1,2}$/.test(v) ? pad(v) : v;
+};
+
+// 初賽前 30 名；第 30 名同分者全部列入
+function topIds() {
+  const sorted = [...(data.prelim || [])].filter(r => validNo(r.id)).sort((a, b) => b.score - a.score);
+  if (!sorted.length) return [];
+  const cut = sorted[Math.min(TOP, sorted.length) - 1].score;
+  return sorted.filter(r => r.score >= cut).map(r => r.id).sort();
+}
+
+function renderPending() {
+  const isFinal = round === "final";
+  $("load").hidden = !isFinal;
+  $("load").textContent = roster ? "重新讀取初賽前 30 名" : "讀取初賽前 30 名";
+  const rows = data[round], ids = isFinal ? roster : ALL;
+  if (!rows || !ids) {
+    $("pendTitle").textContent = "尚未輸入";
+    $("note").textContent = !rows ? "載入中…" : "按上方按鍵，載入決賽名單";
+    return $("grid").replaceChildren();
+  }
+  const done = new Set(rows.map(r => r.id));
+  const left = ids.filter(id => !done.has(id)).length;
+  $("pendTitle").textContent = `尚未輸入 ${left} / ${ids.length}`;
+  let note = left ? "藍框＝尚未輸入，點一下即可帶入編號" : "✓ 全部輸入完成";
+  if (isFinal && data.prelim && topIds().join() !== ids.join()) note += "\n⚠️ 初賽前 30 名與目前名單不同，需要時請重新讀取";
+  $("note").style.whiteSpace = "pre-line";
+  $("note").textContent = note;
+  $("grid").replaceChildren(...ids.map(id => {
+    const b = el("button", "chip" + (done.has(id) ? " done" : ""), id);
+    b.type = "button";
+    b.setAttribute("aria-label", `${id} ${done.has(id) ? "已輸入" : "尚未輸入"}`);
+    b.onclick = () => { $("no").value = id; say(""); $("score").focus(); };
+    return b;
+  }));
+}
 
 const say = (text, err = false) => { $("msg").textContent = text; $("msg").className = err ? "err" : ""; };
 
@@ -111,6 +172,7 @@ function el(tag, cls, text) {
 }
 
 function render() {
+  renderPending();
   const list = $("list"), rows = data[round];
   if (!rows) return list.replaceChildren(el("div", "empty", "載入中…"));
   if (!rows.length) return list.replaceChildren(el("div", "empty", "尚無資料"));
@@ -145,9 +207,12 @@ function render() {
 Object.keys(NAMES).forEach(name => {
   onSnapshot(collection(db, name), { includeMetadataChanges: true }, snap => {
     // 離線快取是空的時候，先不要顯示「尚無資料」
-    if (!(snap.metadata.fromCache && snap.empty)) data[name] = snap.docs.map(d => ({ id: d.id, score: d.data().score }));
+    if (!(snap.metadata.fromCache && snap.empty)) {
+      data[name] = snap.docs.filter(d => d.id !== "_roster").map(d => ({ id: d.id, score: d.data().score }));
+      if (name === "final") roster = snap.docs.find(d => d.id === "_roster")?.data().ids ?? null;
+    }
     $("status").textContent = snap.metadata.fromCache ? "🔴 離線中" : "🟢 已連線";
-    if (name === round) render();
+    if (name === round || name === "prelim") render();
   }, e => {
     console.error(e);
     $("status").textContent = "🔴 讀取失敗";
@@ -175,17 +240,38 @@ function save(ref, score, expected) {
   });
 }
 
+// 輸入滿 2 碼自動跳到分數欄
+$("no").addEventListener("input", () => {
+  const v = $("no").value.normalize("NFKC").trim();
+  if (!/^\d{2}$/.test(v)) return say("");
+  if (!validNo(v)) { say("編號範圍是 01–80", true); return $("no").select(); }
+  say("");
+  $("score").focus();
+});
 $("no").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("score").focus(); } });
+
+$("load").onclick = async () => {
+  if (!navigator.onLine || !data.prelim) return say("目前無法讀取初賽資料", true);
+  const ids = topIds();
+  if (!ids.length) return say("初賽還沒有任何分數", true);
+  if (roster && !await ask(`以初賽目前前 ${TOP} 名（${ids.length} 人）取代決賽名單？\n已輸入的決賽分數會保留`, "取代")) return;
+  try {
+    await setDoc(doc(db, "final", "_roster"), { ids });
+    say(`✓ 已載入決賽名單 ${ids.length} 人`);
+  } catch (e) { console.error(e); say("讀取失敗，請檢查網路", true); }
+};
 
 $("form").addEventListener("submit", async e => {
   e.preventDefault();
   const where = round;
-  const id = $("no").value.normalize("NFKC").trim().toUpperCase();
+  const id = readNo();
   const raw = $("score").value.normalize("NFKC").trim();
-  if (!/^[A-Z0-9-]{1,12}$/.test(id)) return say("編號只能用英文、數字或 -", true);
+  if (!validNo(id)) return say("編號請輸入 01–80", true);
   if (!/^\d{1,3}$/.test(raw) || Number(raw) > 300) return say("分數請輸入 0–300 的整數", true);
   if (!navigator.onLine) return say("目前離線，尚未送出", true);
   const score = Number(raw), ref = doc(db, where, id);
+  if (where === "final" && roster && !roster.includes(id)
+      && !await ask(`編號 ${id} 不在決賽名單內，仍要輸入嗎？`, "仍要輸入")) return;
   $("submit").disabled = true;
   say("送出中…");
   try {
