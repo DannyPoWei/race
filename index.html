@@ -45,6 +45,9 @@
   .chip{padding:10px 0;font-size:18px;font-weight:700;background:#fff;color:var(--main);border:2px solid var(--main);font-variant-numeric:tabular-nums}
   .chip.done{background:var(--line);color:#94a3b8;border-color:var(--line);font-weight:400}
   [hidden]{display:none!important}
+  .nofield{position:relative}
+  #lane{position:absolute;right:14px;top:0;bottom:12px;display:flex;align-items:center;font-size:22px;font-weight:700;color:var(--main);pointer-events:none}
+  .chip small{display:block;font-size:12px;font-weight:400;white-space:nowrap}
   .empty{text-align:center;color:var(--sub);padding:32px 0}
   dialog{margin:auto;border:0;border-radius:14px;padding:20px;width:min(340px,90vw)}
   dialog::backdrop{background:rgba(15,23,42,.45)}
@@ -65,7 +68,7 @@
     <form id="form" autocomplete="off">
       <h2 id="formTitle">初賽輸入</h2>
       <label for="no">編號（01–80）</label>
-      <input id="no" inputmode="numeric" pattern="[0-9]*" maxlength="2" enterkeyhint="next">
+      <div class="nofield"><input id="no" inputmode="numeric" pattern="[0-9]*" maxlength="2" enterkeyhint="next"><span id="lane" aria-live="polite"></span></div>
       <label for="score">分數（0–300）</label>
       <input id="score" inputmode="numeric" pattern="[0-9]*" maxlength="3" enterkeyhint="send">
       <button class="primary" id="submit">輸入</button>
@@ -115,6 +118,22 @@ const MAX_NO = 80, TOP = 30;
 const pad = n => String(n).padStart(2, "0");
 const ALL = Array.from({ length: MAX_NO }, (_, i) => pad(i + 1));
 const validNo = id => ALL.includes(id);
+// 初賽球道對照：依序為編號 01–80
+const LANES = `
+01-1 01-2 02-1 02-2 03-1 03-2 04-1 04-2 05-1 05-2
+06-1 06-2 07-1 07-2 08-1 08-2 09-1 09-2 10-1 10-2
+11-1 11-2 12-1 12-2 13-1 13-2 14-1 14-2 15-1 15-2
+16-1 16-2 17-1 17-2 18-1 18-2 19-1 19-2 20-1 20-2
+21-1 21-2 21-3 22-1 22-2 22-3 23-1 23-2 23-3 24-1
+24-2 24-3 25-1 25-2 25-3 26-1 26-2 26-3 27-1 27-2
+27-3 28-1 28-2 28-3 29-1 29-2 29-3 30-1 30-2 30-3
+20-3 19-3 18-3 17-3 16-3 15-3 14-3 13-3 12-3 11-3`.trim().split(/\s+/);
+const lane = (where, id) => where === "prelim" && validNo(id) ? LANES[Number(id) - 1] : "";
+const label = (where, id) => lane(where, id) ? `${id}（${lane(where, id)}）` : id;
+const showLane = () => {
+  const t = lane(round, readNo());
+  $("lane").textContent = t ? `球道 ${t}` : "";
+};
 const readNo = () => {
   const v = $("no").value.normalize("NFKC").trim();
   return /^\d{1,2}$/.test(v) ? pad(v) : v;
@@ -147,9 +166,10 @@ function renderPending() {
   $("note").textContent = note;
   $("grid").replaceChildren(...ids.map(id => {
     const b = el("button", "chip" + (done.has(id) ? " done" : ""), id);
+    if (lane(round, id)) b.append(el("small", "", `(${lane(round, id)})`));
     b.type = "button";
-    b.setAttribute("aria-label", `${id} ${done.has(id) ? "已輸入" : "尚未輸入"}`);
-    b.onclick = () => { $("no").value = id; say(""); $("score").focus(); };
+    b.setAttribute("aria-label", `${label(round, id)} ${done.has(id) ? "已輸入" : "尚未輸入"}`);
+    b.onclick = () => { $("no").value = id; showLane(); say(""); $("score").focus(); };
     return b;
   }));
 }
@@ -188,14 +208,14 @@ function render() {
     if (isNew) { rank = i + 1; last = r.score; if (count[r.score] > 1) tie++; }
     const tied = count[r.score] > 1;
     const row = el("div", "row" + (tied ? " t" + (tie % 6) : ""));
-    const id = el("span", "id", r.id);
+    const id = el("span", "id", label(round, r.id));
     if (tied) id.append(el("span", "tag", "同分"));
     const del = el("button", "del", "刪除");
     del.type = "button";
     const where = round;
     del.onclick = async () => {
-      if (!await ask(`確定刪除${NAMES[where]}編號 ${r.id}（${r.score} 分）？`, "刪除")) return;
-      try { await deleteDoc(doc(db, where, r.id)); say(`已刪除 ${r.id}`); }
+      if (!await ask(`確定刪除${NAMES[where]}編號 ${label(where, r.id)}，${r.score} 分？`, "刪除")) return;
+      try { await deleteDoc(doc(db, where, r.id)); say(`已刪除 ${label(where, r.id)}`); }
       catch (e) { console.error(e); say("刪除失敗，請檢查網路與資料庫規則", true); }
     };
     row.append(el("span", "rank", rank), id, el("span", "score", r.score), del);
@@ -225,7 +245,7 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
   $("formTitle").textContent = NAMES[round] + "輸入";
   $("boardTitle").textContent = NAMES[round] + "榜單";
-  $("form").reset(); say("");
+  $("form").reset(); showLane(); say("");
   render();
 });
 
@@ -243,11 +263,14 @@ function save(ref, score, expected) {
 // 輸入滿 2 碼自動跳到分數欄
 $("no").addEventListener("input", () => {
   const v = $("no").value.normalize("NFKC").trim();
+  $("lane").textContent = "";
   if (!/^\d{2}$/.test(v)) return say("");
   if (!validNo(v)) { say("編號範圍是 01–80", true); return $("no").select(); }
   say("");
+  showLane();
   $("score").focus();
 });
+$("no").addEventListener("change", showLane);
 $("no").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("score").focus(); } });
 
 $("load").onclick = async () => {
@@ -278,14 +301,15 @@ $("form").addEventListener("submit", async e => {
     let result = await save(ref, score, null);
     while (result.conflict) {
       const ok = result.current === null
-        ? await ask(`編號 ${id} 剛被刪除，仍要新增 ${score} 分嗎？`, "新增")
-        : await ask(`${NAMES[where]}編號 ${id} 已有分數\n原分數：${result.current}\n新分數：${score}\n是否覆蓋？`, "覆蓋");
+        ? await ask(`編號 ${label(where, id)} 剛被刪除，仍要新增 ${score} 分嗎？`, "新增")
+        : await ask(`${NAMES[where]}編號 ${label(where, id)} 已有分數\n原分數：${result.current}\n新分數：${score}\n是否覆蓋？`, "覆蓋");
       if (!ok) return say("已取消，分數未變更");
       result = await save(ref, score, result.current);
     }
     $("form").reset();
+    showLane();
     $("no").focus();
-    say(`✓ ${NAMES[where]} ${id}：${score} 分`);
+    say(`✓ ${NAMES[where]} ${label(where, id)}：${score} 分`);
   } catch (err) {
     console.error(err);
     say("送出失敗，請檢查網路與資料庫規則", true);
