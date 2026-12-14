@@ -114,7 +114,8 @@ const data = { prelim: null, final: null };
 let round = "prelim";
 let roster = null; // 決賽名單（存在 final/_roster，所有裝置共用）
 
-const MAX_NO = 80, TOP = 30;
+const MAX_NO = 80, TOP = 30, FINAL_LANES = 15;
+let finalLanes = {}; // 決賽球道：{ 編號: "01-2" }
 const pad = n => String(n).padStart(2, "0");
 const ALL = Array.from({ length: MAX_NO }, (_, i) => pad(i + 1));
 const validNo = id => ALL.includes(id);
@@ -128,7 +129,7 @@ const LANES = `
 24-2 24-3 25-1 25-2 25-3 26-1 26-2 26-3 27-1 27-2
 27-3 28-1 28-2 28-3 29-1 29-2 29-3 30-1 30-2 30-3
 20-3 19-3 18-3 17-3 16-3 15-3 14-3 13-3 12-3 11-3`.trim().split(/\s+/);
-const lane = (where, id) => where === "prelim" && validNo(id) ? LANES[Number(id) - 1] : "";
+const lane = (where, id) => !validNo(id) ? "" : where === "prelim" ? LANES[Number(id) - 1] : finalLanes[id] || "";
 const label = (where, id) => lane(where, id) ? `${id}（${lane(where, id)}）` : id;
 const showLane = () => {
   const t = lane(round, readNo());
@@ -139,19 +140,29 @@ const readNo = () => {
   return /^\d{1,2}$/.test(v) ? pad(v) : v;
 };
 
-// 初賽前 30 名；第 30 名同分者全部列入
-function topIds() {
-  const sorted = [...(data.prelim || [])].filter(r => validNo(r.id)).sort((a, b) => b.score - a.score);
+// 依名次排球道：01-1、01-2、02-1…15-2；超過 30 人時，第 3 位從第 15 球道往前補
+function assignLanes(ranked) {
+  return Object.fromEntries(ranked.map((id, i) => {
+    const no = i < FINAL_LANES * 2 ? Math.floor(i / 2) + 1 : FINAL_LANES - (i - FINAL_LANES * 2);
+    const pos = i < FINAL_LANES * 2 ? i % 2 + 1 : 3;
+    return [id, `${pad(no)}-${pos}`];
+  }));
+}
+
+// 初賽前 30 名（依名次，同分依編號）；第 30 名同分者全部列入
+function topRanked() {
+  const sorted = [...(data.prelim || [])].filter(r => validNo(r.id)).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
   if (!sorted.length) return [];
   const cut = sorted[Math.min(TOP, sorted.length) - 1].score;
-  return sorted.filter(r => r.score >= cut).map(r => r.id).sort();
+  return sorted.filter(r => r.score >= cut).map(r => r.id);
 }
 
 function renderPending() {
   const isFinal = round === "final";
   $("load").hidden = !isFinal;
   $("load").textContent = roster ? "重新讀取初賽前 30 名" : "讀取初賽前 30 名";
-  const rows = data[round], ids = isFinal ? roster : ALL;
+  const rows = data[round];
+  const ids = !isFinal ? ALL : roster && [...roster].sort((a, b) => (finalLanes[a] || "").localeCompare(finalLanes[b] || "") || a.localeCompare(b));
   if (!rows || !ids) {
     $("pendTitle").textContent = "尚未輸入";
     $("note").textContent = !rows ? "載入中…" : "按上方按鍵，載入決賽名單";
@@ -161,7 +172,12 @@ function renderPending() {
   const left = ids.filter(id => !done.has(id)).length;
   $("pendTitle").textContent = `尚未輸入 ${left} / ${ids.length}`;
   let note = left ? "藍框＝尚未輸入，點一下即可帶入編號" : "✓ 全部輸入完成";
-  if (isFinal && data.prelim && topIds().join() !== ids.join()) note += "\n⚠️ 初賽前 30 名與目前名單不同，需要時請重新讀取";
+  if (isFinal && !Object.keys(finalLanes).length) note += "\n⚠️ 目前名單尚未分配球道，請重新讀取";
+  else if (isFinal && data.prelim) {
+    const now = assignLanes(topRanked());
+    const same = Object.keys(now).length === ids.length && ids.every(id => now[id] === finalLanes[id]);
+    if (!same) note += "\n⚠️ 初賽前 30 名或名次順序已變動，需要時請重新讀取";
+  }
   $("note").style.whiteSpace = "pre-line";
   $("note").textContent = note;
   $("grid").replaceChildren(...ids.map(id => {
@@ -192,6 +208,7 @@ function el(tag, cls, text) {
 }
 
 function render() {
+  if ($("no").value.length === 2) showLane();
   renderPending();
   const list = $("list"), rows = data[round];
   if (!rows) return list.replaceChildren(el("div", "empty", "載入中…"));
@@ -229,7 +246,11 @@ Object.keys(NAMES).forEach(name => {
     // 離線快取是空的時候，先不要顯示「尚無資料」
     if (!(snap.metadata.fromCache && snap.empty)) {
       data[name] = snap.docs.filter(d => d.id !== "_roster").map(d => ({ id: d.id, score: d.data().score }));
-      if (name === "final") roster = snap.docs.find(d => d.id === "_roster")?.data().ids ?? null;
+      if (name === "final") {
+        const saved = snap.docs.find(d => d.id === "_roster")?.data();
+        roster = saved?.ids ?? null;
+        finalLanes = saved?.lanes ?? {};
+      }
     }
     $("status").textContent = snap.metadata.fromCache ? "🔴 離線中" : "🟢 已連線";
     if (name === round || name === "prelim") render();
@@ -275,12 +296,13 @@ $("no").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDef
 
 $("load").onclick = async () => {
   if (!navigator.onLine || !data.prelim) return say("目前無法讀取初賽資料", true);
-  const ids = topIds();
+  const ranked = topRanked(), ids = [...ranked].sort();
   if (!ids.length) return say("初賽還沒有任何分數", true);
-  if (roster && !await ask(`以初賽目前前 ${TOP} 名（${ids.length} 人）取代決賽名單？\n已輸入的決賽分數會保留`, "取代")) return;
+  if (ids.length > FINAL_LANES * 3) return say(`同分後共 ${ids.length} 人，超過 ${FINAL_LANES} 球道可容納的 ${FINAL_LANES * 3} 人`, true);
+  if (roster && !await ask(`以初賽目前前 ${TOP} 名（${ids.length} 人）取代決賽名單？\n球道會重新分配，已輸入的決賽分數會保留`, "取代")) return;
   try {
-    await setDoc(doc(db, "final", "_roster"), { ids });
-    say(`✓ 已載入決賽名單 ${ids.length} 人`);
+    await setDoc(doc(db, "final", "_roster"), { ids, lanes: assignLanes(ranked) });
+    say(`✓ 已載入決賽名單 ${ids.length} 人並分配球道`);
   } catch (e) { console.error(e); say("讀取失敗，請檢查網路", true); }
 };
 
